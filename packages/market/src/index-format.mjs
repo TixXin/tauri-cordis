@@ -1,3 +1,4 @@
+import { checkActions } from "./actionIndex.mjs";
 import { checkBundles } from "./bundles.mjs";
 import { isPublicKeyEntry, isSignatureObject } from "./keys.mjs";
 import { isValidRange, isValidVersion } from "./semver.mjs";
@@ -12,29 +13,27 @@ import {
   isText,
   isTextArray,
   isTime,
+  PLATFORMS,
+  parseName,
   problems,
   timeOf,
 } from "./fields.mjs";
 
 export const FORMAT = 3;
-export const PLATFORMS = ["windows", "macos"];
 export const MAX_SCREENSHOTS = 6;
 export const MAX_KEYWORDS = 32;
 export const MAX_DOCS = 16;
+export const TRY_FILES = Object.freeze(["page", "script", "style"]);
+export const MAX_TRY_BYTES = 4 * 1024 * 1024;
 export const DOC_NAME = /^(?:README|CHANGELOG)(?:\.[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*)?\.md$/i;
 export const DEFAULT_MARKET = Object.freeze({
   officialScope: "cordis",
   officialRepository: "https://github.com/TixXin/tauri-cordis",
 });
 
-const NAME = /^@([a-z0-9][a-z0-9-]*)\/([a-z0-9][a-z0-9._-]*)$/;
 const MANIFEST_LISTS = ["nodeApis", "network", "provides", "replaces", "slots"];
 
-export function parseName(name) {
-  if (typeof name !== "string" || name.length > 214) return null;
-  const match = NAME.exec(name);
-  return match ? { scope: match[1], name: match[2] } : null;
-}
+export { PLATFORMS, parseName };
 
 export function checkHeader(report, doc) {
   if (!report.check(isObject(doc), "", "must be a JSON object")) return false;
@@ -52,6 +51,16 @@ function checkAsset(report, asset, path) {
   if (!report.check(isObject(asset), path, "must be { url, sha256 }")) return;
   report.check(isHttpsUrl(asset.url), `${path}.url`, "must be an https URL");
   report.check(isHex(asset.sha256, 64), `${path}.sha256`, "must be 64 lowercase hex digits");
+}
+
+function checkTry(report, value, path) {
+  if (!report.check(isObject(value), path, "must be { page, script, style }")) return;
+  for (const key of TRY_FILES) {
+    const asset = value[key];
+    if (!report.check(isObject(asset), `${path}.${key}`, "must be { url, sha256, size }")) continue;
+    checkAsset(report, asset, `${path}.${key}`);
+    report.check(Number.isSafeInteger(asset.size) && asset.size > 0 && asset.size <= MAX_TRY_BYTES, `${path}.${key}.size`, `must be a byte count up to ${MAX_TRY_BYTES}`);
+  }
 }
 
 function checkManifest(report, manifest, path) {
@@ -134,9 +143,10 @@ function checkVersion(report, entry, path, plugin, options) {
     }
   }
   if (entry.docs !== undefined) checkDocs(report, entry.docs, `${path}.docs`);
+  if (entry.try !== undefined) checkTry(report, entry.try, `${path}.try`);
 }
 
-function checkPublisher(report, publisher, path, scope, options) {
+export function checkPublisher(report, publisher, path, scope, options) {
   if (!report.check(isObject(publisher), path, "must be an object")) return;
   report.check(isText(publisher.github), `${path}.github`, "must be the GitHub account");
   report.check(typeof publisher.official === "boolean", `${path}.official`, "must be true or false");
@@ -172,5 +182,6 @@ export function validateIndex(doc, options = {}) {
   doc.plugins.forEach((plugin, i) => checkPlugin(report, plugin, `plugins[${i}]`, settings));
   checkUnique(report, doc.plugins, (plugin) => plugin?.name, "plugins", "name");
   checkBundles(report, doc, parseName);
+  checkActions(report, doc, settings, checkPublisher);
   return report.list;
 }

@@ -1,25 +1,34 @@
 import { realpathSync } from "node:fs";
 import { join, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+import { ownsService, serviceScope } from "@tauri-cordis/manifest/names";
 import Fs from "../../vendor/cordis/fs/lib/index.js";
 import NodeFs from "../../vendor/cordis/fs-node/lib/index.js";
 import Loader from "../../vendor/cordis/loader/lib/index.js";
 import { Context } from "../../vendor/cordis/core/lib/index.js";
 import { APP_HOST_EXTENSIONS } from "../app/host.mjs";
-import { HOST_SHARED_MODULES } from "../protocol.mjs";
+import { EXPERIMENTAL_SERVICES, HOST_SHARED_MODULES } from "../protocol.mjs";
+import { SAVE_AFTER_MS } from "./access.mjs";
+import { recordAccess } from "./access-kernel.mjs";
+import { Activation } from "./activation.mjs";
+import { entryOf, installInjectableAccessor } from "./owner.mjs";
+import { PeerHub, TIER, TIERS, UNAVAILABLE, unavailableError } from "./peer.mjs";
 import { builtinMounts, essentialServices, readBuiltins } from "./builtins.mjs";
 import { Clients } from "./clients.mjs";
 import { Commands } from "./commands.mjs";
 import { DATA_DIR, installDataDir } from "./data.mjs";
 import { Gate } from "./gate.mjs";
 import { ControlledHttp } from "./http.mjs";
+import { DevLog } from "./dev-log.mjs";
+import { watchDevBuilds } from "./dev-reload.mjs";
 import { recordLogs } from "./logs.mjs";
 import { PluginConfig } from "./plugin-config.mjs";
 import { DEV_WATCHED, watchBuiltins } from "./reload.mjs";
 import { HostLocale } from "./locale.mjs";
 import { RustBridge } from "./rust.mjs";
+import { PluginAccounts } from "./accounts.mjs";
 import { PluginSecrets } from "./secrets.mjs";
-import { Services } from "./services.mjs";
+import { Services, serviceError } from "./services.mjs";
 import { shareModules } from "./share.mjs";
 import { DEV_PREFIX, SOURCE } from "./sources.mjs";
 import { INTERNAL, pluginStatus, trackImportErrors, watchStatus } from "./status.mjs";
@@ -37,26 +46,45 @@ const ACTIVE = 2;
 async function watchConfig(ctx, id) {
   const include = [...ctx.loader.entries()].find((entry) => entry.id === id)?.subtree;
   if (!include?.filename) throw new Error("the plugin configuration did not load, so it cannot be watched");
-  const watcher = ctx.fs.watch(pathToFileURL(include.filename));
+  const watcher = ctx.std.fs.watch(pathToFileURL(include.filename));
   let pending = [];
+  let idle = Promise.resolve();
+  let release = null;
+  let round = 0;
+  const done = () => {
+    release?.();
+    release = null;
+  };
   const reread = () => {
     pending.forEach(clearTimeout);
-    pending = REREAD_AFTER_MS.map((ms) => setTimeout(() => include.refresh(), ms));
+    if (!release) idle = new Promise((resolve) => (release = resolve));
+    const mine = ++round;
+    const last = REREAD_AFTER_MS.length - 1;
+    const finish = () => mine === round && done();
+    pending = REREAD_AFTER_MS.map((ms, index) => setTimeout(() => (index === last ? Promise.resolve(include.refresh()).finally(finish) : include.refresh()), ms));
   };
-  ctx.effect(() => () => pending.forEach(clearTimeout), "plugin configuration rereads");
+  ctx.effect(
+    () => () => {
+      pending.forEach(clearTimeout);
+      done();
+    },
+    "plugin configuration rereads",
+  );
   watcher.on("change", reread);
   await new Promise((resolve) => watcher.on("ready", resolve));
   await include.refresh();
+  return () => idle;
 }
 
-function sourcesOf(ctx) {
+function sourcesOf(ctx, peer) {
   return () =>
     [...ctx.loader.entries()].flatMap((entry) => {
       const meta = entry.options[SOURCE];
       if (!meta?.root || meta.rejected) return [];
       const { id } = entry.options;
       const prefix = meta.source === "dev" ? `${DEV_PREFIX}/${id}` : null;
-      return [{ id, dir: meta.root, prefix, clients: meta.clients ?? [], active: entry.innerFiber?.state === ACTIVE }];
+      const active = entry.options[TIER] === "restricted" ? Boolean(peer?.running(id)) : entry.innerFiber?.state === ACTIVE;
+      return [{ id, dir: meta.root, prefix, clients: meta.clients ?? [], active }];
     });
 }
 
@@ -66,38 +94,84 @@ function hostInfo(startedAt, safe, dev) {
   return { pid: process.pid, node: process.versions.node, startedAt, safe, dev, rssBytes: memory.rss, heapUsedBytes: memory.heapUsed, cpuMs: Math.round((cpu.user + cpu.system) / 1000) };
 }
 
-export async function startHost({ dir, config = "plugins.yml", builtins = null, dataDir = null, appVersion = null, locale = "zh-CN", apiNames = [], extensions = APP_HOST_EXTENSIONS, watch = false, dev = false, safe = null, bisect = [], faultLimit, onLog, rpc = null, fetchImpl = globalThis.fetch } = {}) {
+export async function startHost({ dir, config = "plugins.yml", builtins = null, dataDir = null, appVersion = null, accessSaveMs = SAVE_AFTER_MS, locale = "zh-CN", apiNames = [], extensions = APP_HOST_EXTENSIONS, watch = false, dev = false, safe = null, bisect = [], faultLimit, onLog, rpc = null, fetchImpl = globalThis.fetch, tier = "all", remote = null } = {}) {
   if (!dir) throw new Error("startHost needs the directory that holds the plugin configuration");
+  if (!TIERS.includes(tier)) throw new Error(`unknown tier ${tier}; use ${TIERS.join(", ")}`);
+  const restricted = tier === "restricted";
+  const peer = tier === "main" ? new PeerHub() : null;
   const startedAt = Date.now();
   const catalog = builtins ? readBuiltins(builtins) : null;
-  const gate = new Gate({ safe, limit: faultLimit, internal: INTERNAL, bisect });
+  const activation = new Activation();
+  const gate = new Gate({ safe, limit: faultLimit, internal: INTERNAL, bisect, activation });
   shareModules(Object.fromEntries([...HOST_SHARED_MODULES, ...apiNames].map((name) => [name, Object.hasOwn(SHARED_FILES, name) ? SHARED_FILES[name] : API])));
   const ctx = new Context();
-  const logs = recordLogs(ctx, onLog);
+  const devLog = restricted ? null : new DevLog({ dir, ctx });
+  const logs = recordLogs(ctx, (entry) => {
+    devLog?.logger(entry);
+    onLog?.(entry);
+  });
+  if (devLog) ctx.effect(() => devLog.install(), "development logs");
   ctx.baseUrl = pathToFileURL(dir.endsWith(sep) ? dir : dir + sep).href;
-  await ctx.use(Fs);
+  await ctx.use(Fs, { baseUrl: ctx.baseUrl });
   await ctx.use(NodeFs);
-  const usage = new Usage((plugin, error) => gate.fault(plugin, error));
+  const fault = (plugin, error) => {
+    devLog?.fault(plugin, error);
+    return gate.fault(plugin, error);
+  };
+  const usage = new Usage(fault);
   usage.install(ctx);
   const timers = new Timers(usage);
   timers.install(ctx);
   const dataRoot = dataDir ?? join(dir, DATA_DIR);
   installDataDir(ctx, dataRoot);
+  const recorded = recordAccess(ctx, { dir, dataRoot, builtins, appVersion, saveAfterMs: accessSaveMs, fileName: restricted ? null : undefined });
+  const unrecord = recorded.access.install();
   await ctx.plugin(Clients, { root: dir, mounts: builtinMounts(catalog) });
-  const services = new Services({ essential: essentialServices(catalog?.plugins) });
+  const services = new Services({ essential: essentialServices(catalog?.plugins), onUse: (plugin, name, member) => recorded.access.service(plugin, name, member), activate: (name) => activation.forService(name), remote });
+  services.allowed = (who, name) => {
+    if (!EXPERIMENTAL_SERVICES.includes(name)) return;
+    const entry = who.ctx ? entryOf(who.ctx) : ctx.loader ? [...ctx.loader.entries()].find((item) => item.options.id === who.plugin) : null;
+    const meta = entry?.options?.[SOURCE];
+    if (!meta || meta.source === "builtin" || (meta.declared?.experimental ?? []).includes(name)) return;
+    throw serviceError("experimental-required", `${name} is experimental; add "${name}" to cordis.experimental in package.json to use it`, { service: name });
+  };
+  services.mayProvide = (who, name) => {
+    const meta = entryOf(who)?.options?.[SOURCE];
+    if (!meta?.package || meta.source === "builtin" || ownsService(meta.package, name) || (meta.declared?.replaces ?? []).includes(name)) return;
+    const scope = serviceScope(meta.package);
+    const rule = scope ? `its services are named ${scope}.<name>/v1` : "only a plugin named @scope/name can provide services";
+    throw serviceError("service-scope", `${meta.package} cannot provide ${name}: ${rule}; to replace a built-in service, list it in cordis.replaces`, { service: name });
+  };
   services.install(ctx);
   const rust = new RustBridge(usage);
   rust.install(ctx);
   if (rpc) rust.attach(rpc);
   const commands = new Commands({ dir, services, usage });
+  commands.activate = (plugin, command) => activation.forCommand(plugin, command);
+  commands.remote = (plugin, command, args) => peer?.forPlugin("command.run", plugin, { command, args }) ?? null;
   commands.install(ctx);
-  if (rpc) commands.attach(rpc);
+  if (rpc && !restricted) commands.attach(rpc);
   const pluginConfig = new PluginConfig({ dataRoot, services, usage });
   pluginConfig.install(ctx);
-  const secrets = new PluginSecrets({ services });
-  secrets.install(ctx);
-  if (rpc) secrets.attach(rpc);
-  const added = extensions.map((extension) => {
+  if (restricted) {
+    for (const name of UNAVAILABLE) {
+      installInjectableAccessor(ctx, name, () => {
+        throw unavailableError(name);
+      });
+    }
+  } else {
+    const secrets = new PluginSecrets({ services });
+    secrets.install(ctx);
+    if (rpc) secrets.attach(rpc);
+    const networkOf = (plugin) => {
+      const meta = [...(ctx.loader?.entries() ?? [])].find((entry) => entry.options.id === plugin)?.options?.[SOURCE];
+      return meta && meta.source !== "builtin" ? (meta.declared?.network ?? []) : null;
+    };
+    const accounts = new PluginAccounts({ services, networkOf });
+    accounts.install(ctx);
+    if (rpc) accounts.attach(rpc);
+  }
+  const added = (restricted ? [] : extensions).map((extension) => {
     const instance = extension.create({ dir, dataRoot, services, usage });
     instance.install?.(ctx);
     if (rpc) instance.attach?.(rpc);
@@ -108,19 +182,29 @@ export async function startHost({ dir, config = "plugins.yml", builtins = null, 
   hostLocale.install(ctx);
   const http = new ControlledHttp({ fetchImpl });
   http.install(ctx);
-  const windows = new PluginWindows({ dir, services, usage });
-  windows.install(ctx);
-  if (rpc) windows.attach(rpc);
+  if (!restricted) {
+    const windows = new PluginWindows({ dir, services, usage });
+    windows.install(ctx);
+    if (rpc) windows.attach(rpc);
+  }
   await ctx.use(Loader);
   trackImportErrors(ctx);
   gate.install(ctx);
-  ctx.clients.useSources(sourcesOf(ctx));
+  activation.install(ctx);
+  ctx.clients.activate = (plugin) => activation.forPlugin(plugin);
+  ctx.clients.useSources(sourcesOf(ctx, peer));
+  ctx.clients.remote = (plugin, method, params, window) => peer?.forPlugin("plugin.call", plugin, { method, params, window }) ?? null;
   if (dev) {
     await ctx.loader.create({ name: HMR, config: { base: realpathSync(dir), watch: { enabled: true, debounce: 30, files: DEV_WATCHED } } });
     watchBuiltins(ctx, catalog);
   }
-  const id = await ctx.loader.create({ name: PLUGINS_FILE, config: { path: config, builtins: catalog?.plugins ?? [], dir, appVersion } });
-  if (watch) await watchConfig(ctx, id);
+  if (devLog) ctx.effect(() => watchStatus(ctx, logs, (list) => devLog.statuses(list), { gate }), "development plugin states");
+  const id = await ctx.loader.create({ name: PLUGINS_FILE, config: { path: config, builtins: catalog?.plugins ?? [], dir, appVersion, tier } });
+  const rereads = watch ? await watchConfig(ctx, id) : () => null;
+  if (devLog && watch) {
+    const include = [...ctx.loader.entries()].find((entry) => entry.id === id)?.subtree;
+    watchDevBuilds(ctx, { dir, include, onReload: (roots) => devLog.reloaded(roots) });
+  }
   if (rpc) void commands.syncIfChanged();
   const report = () => usage.report(ctx, timers.counts(), (plugin) => gate.report(plugin), rust.counts());
   const extras = {
@@ -132,12 +216,13 @@ export async function startHost({ dir, config = "plugins.yml", builtins = null, 
     undeclaredCommands: (plugin) => commands.undeclaredOf(plugin),
     undeclaredNetwork: (plugin) => http.undeclaredOf(plugin),
     statusExtra: (plugin, state) => {
-      const parts = instances.map((instance) => instance.statusOf?.(plugin, state)).filter(Boolean);
+      const parts = [activation.status(plugin), ...instances.map((instance) => instance.statusOf?.(plugin, state))].filter(Boolean);
       return parts.length > 0 ? Object.assign({}, ...parts) : null;
     },
     subscribe: (listener) => [
       ...instances.filter((instance) => typeof instance.watch === "function").map((instance) => instance.watch(listener)),
       services.watch(listener),
+      ...(peer ? [peer.watch(listener)] : []),
       ctx.clients.watch(listener),
       commands.watch(listener),
       http.watch(listener),
@@ -146,11 +231,12 @@ export async function startHost({ dir, config = "plugins.yml", builtins = null, 
   return {
     ctx,
     logs,
-    status: () => pluginStatus(ctx, logs, extras),
-    watchStatus: (onChange, tickMs = 0) => watchStatus(ctx, logs, onChange, { ...extras, tickMs }),
+    status: () => (peer ? peer.merge(pluginStatus(ctx, logs, extras)) : pluginStatus(ctx, logs, extras)),
+    watchStatus: (onChange, tickMs = 0) => watchStatus(ctx, logs, (list) => onChange(peer ? peer.merge(list) : list), { ...extras, tickMs }),
     info: () => hostInfo(startedAt, safe, dev),
     builtins: () => catalog?.plugins.map(({ id, kind }) => ({ id, kind })) ?? [],
-    fault: (plugin, error) => gate.fault(plugin, error),
+    fault,
+    devLog,
     bisect: (off) => gate.bisect(off),
     clients: (window) => ctx.clients.list(window),
     clientRoots: (entries) => ctx.clients.roots(entries),
@@ -163,7 +249,24 @@ export async function startHost({ dir, config = "plugins.yml", builtins = null, 
     locale: hostLocale,
     services: () => services.list(),
     watchServices: (onChange) => services.watch(onChange),
-    settle: () => Promise.all(ctx.loader.getTasks()),
-    stop: () => ctx.fiber.dispose(),
+    settle: async () => {
+      await rereads();
+      return Promise.all(ctx.loader.getTasks());
+    },
+    access: (plugin) => peer?.forPlugin("access", plugin, {}) ?? recorded.summary(plugin),
+    tier,
+    peer,
+    commands,
+    restrictedIds: () => [...ctx.loader.entries()].filter((entry) => entry.options[TIER] === "restricted").map((entry) => entry.options.id),
+    activation,
+    saveAccess: () => recorded.access.save(),
+    stop: async () => {
+      try {
+        await ctx.fiber.dispose();
+      } finally {
+        recorded.access.save();
+        unrecord();
+      }
+    },
   };
 }

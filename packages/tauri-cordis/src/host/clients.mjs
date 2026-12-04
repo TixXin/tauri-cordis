@@ -2,6 +2,8 @@ import { realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Service } from "../../vendor/cordis/core/lib/index.js";
+import { runAs } from "./access.mjs";
+import { fiberEntry } from "./owner.mjs";
 
 const WINDOW = /^[a-z][a-z0-9-]{0,63}$/;
 
@@ -19,7 +21,8 @@ function real(file) {
 
 export function pluginId(ctx) {
   for (let fiber = ctx.fiber; fiber; ) {
-    if (fiber.entry) return fiber.entry.options.id;
+    const entry = fiberEntry(fiber);
+    if (entry) return entry.options.id;
     const parent = fiber.parent?.fiber;
     if (!parent || parent === fiber) break;
     fiber = parent;
@@ -104,9 +107,18 @@ export class Clients extends Service {
   }
 
   async call(plugin, method, params, window) {
-    const handler = this.handlers.get(`${plugin}/${method}`);
-    if (!handler) throw Object.assign(new Error(`the plugin ${plugin} has no window method ${method}`), { code: "no-method" });
-    return handler(params, { window });
+    let handler = this.handlers.get(`${plugin}/${method}`);
+    const waking = handler ? null : this.activate?.(plugin);
+    if (waking) {
+      await waking;
+      handler = this.handlers.get(`${plugin}/${method}`);
+    }
+    if (!handler) {
+      const remote = this.remote?.(plugin, method, params, window);
+      if (remote) return remote;
+      throw Object.assign(new Error(`the plugin ${plugin} has no window method ${method}`), { code: "no-method" });
+    }
+    return runAs(plugin, () => handler(params, { window }));
   }
 
   publish(topic, data) {

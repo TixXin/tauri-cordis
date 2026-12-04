@@ -35,7 +35,7 @@ jobs:
       - name: Pack and publish npm packages in dependency order
         run: |
           mkdir -p .tmp/tarballs
-          for dir in packages/manifest packages/market packages/review packages/tauri-cordis packages/cli packages/create-plugin; do
+          for dir in packages/manifest packages/market packages/tauri-cordis packages/review packages/cli packages/create-plugin; do
             name=$(node -p "JSON.parse(require('fs').readFileSync('$dir/package.json','utf8')).name")
             version=$(node -p "JSON.parse(require('fs').readFileSync('$dir/package.json','utf8')).version")
             if npm view "$name@$version" version >/dev/null 2>&1; then

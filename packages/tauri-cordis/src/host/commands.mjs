@@ -183,6 +183,7 @@ export class Commands {
           defaultKeybinding,
           keybinding: this.effectiveKeybinding(id, cmd.id, defaultKeybinding),
           active,
+          ...(Array.isArray(cmd.menus) && cmd.menus.length ? { menus: [...cmd.menus] } : {}),
         });
       }
       const runtime = this.registered.get(id);
@@ -236,8 +237,15 @@ export class Commands {
     if (typeof plugin !== "string" || !plugin || typeof command !== "string" || !command) {
       throw serviceError("bad-params", "commands.run needs { plugin, command }");
     }
-    const entry = this.registered.get(plugin)?.get(command);
+    let entry = this.registered.get(plugin)?.get(command);
+    const waking = entry ? null : this.activate?.(plugin, command);
+    if (waking) {
+      await waking;
+      entry = this.registered.get(plugin)?.get(command);
+    }
     if (!entry) {
+      const remote = this.remote?.(plugin, command, params?.args);
+      if (remote) return remote;
       throw serviceError("not-running", `command ${command} of plugin ${plugin} is not running`, { plugin, command });
     }
     const result = await entry.handler(params?.args);

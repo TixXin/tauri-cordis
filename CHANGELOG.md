@@ -4,6 +4,34 @@ All packages and crates share one version. Until 1.0, a minor release may contai
 
 ## Unreleased
 
+## 0.4.0
+
+Exported from Fuyu again (the commit is in `.fuyu-export.json`). The vendored Cordis moves to 4.0.0-rc.14, and the host gains access records, on-demand start, a restricted second host and a UI kit for plugin windows.
+
+### Breaking
+- A scoped plugin (`@ann/x`) may only provide services named under its scope (`ann.<name>/v<n>`); the manifest check rejects other names in `cordis.provides`.
+- The vendored Cordis is 4.0.0-rc.14. If your app or plugins use Cordis directly: the file-system service is `std:fs` (`ctx.std.fs`; give `baseUrl` to `ctx.use(Fs, { baseUrl })`), hot reload is `std:hmr` (`ctx.std.hmr`), and a plugin's loader entry is at `ctx[Symbol.for("cordis.entry")]` instead of `fiber.entry`.
+- `@tauri-cordis/review` depends on `tauri-cordis`, for the dry run below.
+
+### Added
+- Access records: the host notes which services, hosts, paths outside a plugin's own folders and programs each plugin uses (`host.access(id)`). Nothing is blocked. Files and programs are recorded only on a Node that has `--permission-audit`.
+- `cordis.activation`: start a plugin's host part only when `startup`, `service:<name>/v<n>`, `command:<id>`, `window:<name>` or `schedule:<n>m|h` happens. Without it the plugin starts with the app, as before.
+- A command can ask to be listed in the app's menus with `menus: ["island", "tray"]`; the app decides where those menus are.
+- `cordis.requires`: a plugin names other plugins with a version range (`"@ann/x": "^1.0.0"`) and waits until they run.
+- A restricted host: start one host with `--tier main` and a second with `--tier restricted`, and plugins installed by hand (`source: "manual"`, not `trusted`) run in the second one under Node's `--permission`: their own folders only, no child processes, workers or native addons. The default tier, `all`, runs every plugin in one host as before.
+- `tauri-cordis-plugin/ui` (experimental, `ui/v1`): `Button`, `ListRow`, `Switch`, `TextInput`, `Select`, `SegmentedControl`, `EmptyState` and `Spinner` for plugin windows, themed with the `--tauri-cordis-plugin-*` variables, with screen-reader labels and IME composition. The app serves it from `tauri-cordis/client/ui` and `tauri-cordis/client/ui.css`; window code that imports it gets the app's copy, and `check` asks for `ui/v1` in `cordis.experimental`.
+- `@tauri-cordis/review/dry-run`: `dryRun()` runs a plugin's host part under `--permission` for a few seconds and reports what it touched and how long `apply` took, waking on-demand plugins first; the review lists hosts, paths and programs that are new since the previous version.
+- `@tauri-cordis/market`: an optional try package per version in the index, and `@tauri-cordis/market/actions`.
+- `@tauri-cordis/cli`: `publish` checks, signs and opens the market pull request in one command (pass `--market <owner/repo>`; the default names a repository that does not exist); `logs`, `dev --inspect` and the plugin's log printed by `dev`; `preview` runs a plugin's window page on its sample data; `tryPackage()` writes a try package.
+- The crate finds Node installed by Volta and nvm-windows.
+
+### Fixed
+- A service injected with `{ required: false }` is optional again: the plugin starts without it and restarts once when it appears or goes. Upstream Cordis treats every `inject` entry as required; the vendored copy is patched.
+- The host exits when the app is gone, even with a stuck window or a held pipe.
+- A plugin's window code starts only after its own host connection is open.
+- Development plugins reload after a rebuild.
+- The host says why a plugin's `package.json` was rejected.
+
 ## 0.3.0
 
 The source is now generated from Fuyu's repository by one export script, and CI checks that it matches (see [CONTRIBUTING.md](./CONTRIBUTING.md#where-the-code-comes-from)). This brings over everything Fuyu changed since 0.2.0, and the defaults no longer carry Fuyu's names.
