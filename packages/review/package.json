@@ -1,6 +1,6 @@
 {
   "name": "@tauri-cordis/review",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Version-to-version plugin source and bundle diff analyzer for tauri-cordis markets",
   "type": "module",
   "license": "MIT",
@@ -37,6 +37,7 @@
       "default": "./src/index.mjs"
     },
     "./cli": "./src/cli.mjs",
+    "./dry-run": "./src/dry-run/run.mjs",
     "./package.json": "./package.json"
   },
   "engines": {
@@ -46,6 +47,7 @@
     "test": "node --test \"test/**/*.test.mjs\""
   },
   "dependencies": {
-    "@tauri-cordis/manifest": "workspace:*"
+    "@tauri-cordis/manifest": "workspace:*",
+    "tauri-cordis": "workspace:*"
   }
 }

@@ -75,6 +75,50 @@ export interface HttpResponseLike {
 
 export type HttpFetch = (input: any, init?: Record<string, any>) => Promise<HttpResponseLike>;
 
+export type SearchSourceIcon =
+  | "app-window" | "file" | "folder" | "terminal" | "calculator" | "clipboard" | "list-todo" | "notebook"
+  | "globe" | "search" | "zap" | "star" | "settings" | "music" | "calendar" | "wand"
+  | `emoji:${string}` | `text:${string}`;
+
+export interface SearchSourceItem {
+  id: string;
+  title: string;
+  subtitle?: string;
+  icon?: SearchSourceIcon;
+  keywords?: string[];
+  keyword?: string;
+  score?: number;
+  dedupe?: string;
+  copy?: string;
+  [field: string]: unknown;
+}
+
+export interface SearchSourceRunResult {
+  message?: string;
+  keepOpen?: boolean;
+  page?: string;
+  copy?: string;
+}
+
+export interface SearchSourceSpec<Item extends SearchSourceItem = SearchSourceItem> {
+  id: string;
+  label: { "zh-CN": string; en: string };
+  icon?: SearchSourceIcon;
+  keyword?: string;
+  order?: number;
+  items?(context: { locale: "zh-CN" | "en" }): Item[] | Promise<Item[]>;
+  search?(query: { text: string; locale: "zh-CN" | "en" }, options: { signal: { readonly aborted: boolean; addEventListener(type: "abort", listener: () => void): void }; limit: number }): Item[] | Promise<Item[]>;
+  minLength?: number;
+  timeoutMs?: number;
+  cacheMs?: number;
+  run?(item: Item, context: { locale: "zh-CN" | "en"; text: string }): SearchSourceRunResult | void | Promise<SearchSourceRunResult | void>;
+}
+
+export interface SearchSourcesApi {
+  register<Item extends SearchSourceItem>(spec: SearchSourceSpec<Item>): () => void;
+  changed(id: string): boolean;
+}
+
 declare module "../vendor/cordis/core/lib/index.js" {
   interface Context extends AppContext {
     dataDir: string;
@@ -124,6 +168,21 @@ declare module "../vendor/cordis/core/lib/index.js" {
      */
     services: ServicesApi;
     /**
+     * Runs `callback` with a child context once every name in `deps` is there, and undoes it when one goes away;
+     * the plugin itself starts without them. Use it for seams that may be missing, such as `search.sources` when
+     * unified search is switched off or the app is older: an optional entry in the exported `inject` for a seam
+     * nobody provides keeps the whole plugin waiting.
+     */
+    inject(deps: string[], callback: (ctx: Context) => void): unknown;
+    /**
+     * Unified search sources (`search.sources`, Cordis with unified search). Register inside
+     * `ctx.inject(["search.sources"], (inner) => inner.searchSources.register(spec))`. A source with `items`
+     * hands over a list the island matches as the user types (pinyin and initials included); one with `search`
+     * is asked on every input and answers within `timeoutMs`. Enter calls `run`, or copies the item's `copy`
+     * when there is no `run`. Call `changed(id)` when a list changes. See docs/architecture/plugins/search.md.
+     */
+    searchSources: SearchSourcesApi;
+    /**
      * Calls into the app's Rust side and hears its events (host only, built-in plugins only: for any other plugin
      * `call` and `on` fail with `forbidden`, and it uses services instead). Calls fail with `peer-gone` when Rust is
      * not there and with `inactive` when this plugin stops; listeners go away with the plugin.
@@ -136,7 +195,7 @@ declare module "../vendor/cordis/core/lib/index.js" {
     slots: {
       /**
        * Puts a component into a slot of the window this code runs in. The slot must be one of that window's
-       * (`island.*` in the island), or the plugin fails with `no-slot`. An item with the id of an existing one
+       * (`island.*` and `side-dock.*` in the island), or the plugin fails with `no-slot`. An item with the id of an existing one
        * replaces it until this plugin stops. Extra fields are the slot's metadata (see `SLOTS` in
        * `tauri-cordis/protocol`). Experimental until phase 5: the props a slot passes to the component.
        *
@@ -155,9 +214,9 @@ declare module "../vendor/cordis/core/lib/index.js" {
        * An `island.collapsed/v1` item widens the collapsed island by the width it actually renders at, so
        * readings that change need no `width`. `width` (pixels, or a function of the bar's context) is a floor,
        * used until the item is measured. The island grows at once and shrinks only when the item is 32px
-       * narrower, so a reading that changes every second does not resize the window back and forth. The bar is
-       * at most 520px wide; past that the island's own text gives way first, then the item is faded out at its
-       * right edge. Do not stretch the item with `width: 100%` or `flex: 1`: it is measured at its max-content
+       * narrower, so a reading that changes every second does not resize the window back and forth. The bar grows
+       * to at most 520px, or to the width the user stretched it to (up to what their display fits); past that
+       * the island's own text gives way first, then the item is faded out at its right edge. Do not stretch the item with `width: 100%` or `flex: 1`: it is measured at its max-content
        * width.
        *
        * `island.widget/v1` is a block for the panels users build on the island. An item lists the `sizes` it can
@@ -169,6 +228,13 @@ declare module "../vendor/cordis/core/lib/index.js" {
        * one `<svg>` with `currentColor`, taking `size`); without them Settings shows the plugin's name and a
        * puzzle piece. In a panel laid out by hand the box can be any size from the size's own cells up, so lay the
        * widget out from `width` and `height` rather than from `size` alone. A plugin adds at most 8 widgets.
+       *
+       * `side-dock.action/v1` puts a button on the quick strip of the side docks, after the strip's pages. Add it
+       * from the island code: that code also runs in each side dock window. The item's `component` is the icon (it
+       * gets `size` and `strokeWidth`, like a lucide icon), `label` names the button (a string or
+       * `{ "zh-CN": ..., en: ... }`, the plugin's `displayName` when left out) and `run({ edge })` is called with
+       * `"left"` or `"right"` when the button is clicked. The strip shows only in the three-stage side dock, at
+       * most 6 plugin buttons, 2 per plugin. Older versions of Cordis have no such slot and fail with `no-slot`.
        */
       add(name: SlotName, item: { id: string; order?: number; component: unknown; [meta: string]: unknown }): () => Promise<void>;
     };

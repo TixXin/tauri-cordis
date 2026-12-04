@@ -101,6 +101,9 @@ importers:
       '@tauri-cordis/manifest':
         specifier: workspace:*
         version: link:../manifest
+      tauri-cordis:
+        specifier: workspace:*
+        version: link:../tauri-cordis
 
   packages/tauri-cordis:
     dependencies:

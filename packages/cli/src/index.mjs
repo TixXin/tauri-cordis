@@ -3,6 +3,9 @@ export { builtinName } from "./bundle.mjs";
 export { check } from "./check.mjs";
 export { run } from "./cli.mjs";
 export { DEV_DIR_ENV, defaultDataDir, dev, registerDevEntry, unregisterDevEntry } from "./dev.mjs";
+export { DEV_LOG_DIR, DEV_LOG_HOST, devLogFile, followDevLog, hostInfoFile, readDevLog } from "./devlog/read.mjs";
+export { formatRecord } from "./devlog/format.mjs";
+export { INSPECTOR_PORT, openInspector } from "./devlog/inspect.mjs";
 export {
   PACKAGES_SUBDIR,
   applyRevocationsToDir,
@@ -27,6 +30,10 @@ export { KEY_ENV, defaultKeyFile, generateSigningKey, loadSigningKey } from "./k
 export * from "./app/commands.mjs";
 export { DEFAULT_PACK_DIR, pack } from "./pack.mjs";
 export { DEFAULT_PREVIEW_FILE, PREVIEW_LOCALES, PREVIEW_THEMES, preview } from "./preview.mjs";
+export { servePreview } from "./preview/serve.mjs";
+export { TRY_PACKAGE_CSP, TRY_PACKAGE_FILES, tryPackage, tryPackageFiles } from "./shots/try-package.mjs";
+export { MARKET_BRANCH, MARKET_REPOSITORY, PublishError, mergeSubmission, publish, submissionPath, submissionText } from "./publish.mjs";
+export { createGitHub } from "./publish/github.mjs";
 export { reviewSources } from "./review.mjs";
 export { DEFAULT_COVER_FILE, DEFAULT_COVER_SIZE, DEFAULT_SHOTS_DIR, SHOT_SLOTS, planShots, shots } from "./shots.mjs";
 export { BROWSER_ENV, findBrowser } from "./shots/browser.mjs";

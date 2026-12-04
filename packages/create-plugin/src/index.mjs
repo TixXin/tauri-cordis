@@ -35,10 +35,10 @@ export function projectFiles(options) {
       typecheck: "tsc --noEmit",
     },
     devDependencies: {
-      "@tauri-cordis/cli": "^0.3.0",
+      "@tauri-cordis/cli": "^0.4.0",
       "@types/react": "^19.1.8",
       react: "^19.1.0",
-      "tauri-cordis": "^0.3.0",
+      "tauri-cordis": "^0.4.0",
       typescript: "~5.8.3",
     },
     [appKey]: {

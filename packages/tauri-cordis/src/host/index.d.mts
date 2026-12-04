@@ -155,6 +155,33 @@ export interface HostOptions {
   onLog?: (entry: LogEntry) => void;
   rpc?: HostRpc | null;
   fetchImpl?: (input: any, init?: any) => Promise<any>;
+  accessSaveMs?: number;
+  tier?: "all" | "main" | "restricted";
+  remote?: { remoteService(name: string, method: string, params: unknown, caller: { plugin?: string | null }): Promise<unknown>; listen(name: string, event: string): void } | null;
+}
+
+export type AccessKind = "services" | "network" | "files" | "programs";
+
+export interface AccessEntry {
+  name: string;
+  first: number;
+  last: number;
+  count: number;
+  detail: string[];
+  fresh: boolean;
+  ip?: boolean;
+  undeclared?: boolean;
+  folded?: boolean;
+}
+
+export interface PluginAccess {
+  plugin: string;
+  version: string | null;
+  since: number | null;
+  previousVersion: string | null;
+  recording: Record<AccessKind, boolean>;
+  kinds: Record<AccessKind, AccessEntry[]>;
+  dropped: Partial<Record<AccessKind, number>>;
 }
 
 export declare class HostLocale {
@@ -183,6 +210,10 @@ export interface Host extends AppHost {
   locale: HostLocale;
   services(): ServiceEntry[];
   watchServices(onChange: (services: ServiceEntry[]) => void): () => void;
+  access(plugin: string): PluginAccess | Promise<PluginAccess>;
+  tier: "all" | "main" | "restricted";
+  restrictedIds(): string[];
+  saveAccess(): void;
   settle(): Promise<unknown>;
   stop(): Promise<void>;
 }

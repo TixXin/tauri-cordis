@@ -1,6 +1,6 @@
 {
   "name": "tauri-cordis",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Everything-is-a-plugin runtime base for Tauri + Node + React built on Cordis: host supervisor protocol, versioned services, managed side effects, and window slots",
   "type": "module",
   "license": "MIT",
@@ -60,6 +60,11 @@
       "types": "./src/client/react.d.mts",
       "default": "./src/client/react.mjs"
     },
+    "./client/ui": {
+      "types": "./src/client/ui.d.mts",
+      "default": "./src/client/ui.mjs"
+    },
+    "./client/ui.css": "./src/client/ui.css",
     "./protocol": {
       "types": "./src/protocol.d.mts",
       "default": "./src/protocol.mjs"

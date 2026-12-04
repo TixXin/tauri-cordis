@@ -1,4 +1,5 @@
-import { checkPluginName, parseRepository } from "./names.mjs";
+import { checkActivation } from "./activation.mjs";
+import { checkPluginName, ownsService, parseRepository, SERVICE_NAME, serviceScope } from "./names.mjs";
 import { isValidRange, isValidVersion, satisfies } from "./semver.mjs";
 
 export const DEFAULT_APP_KEY = "cordis";
@@ -7,6 +8,7 @@ export const MANIFEST_VERSION = 1;
 export const REQUIRED_LOCALES = ["zh-CN", "en"];
 export const DEFAULT_CATEGORIES = ["productivity", "todos", "developer", "media", "messages", "information", "utilities"];
 export const PLATFORMS = ["windows", "macos", "linux"];
+export const COMMAND_MENUS = ["island", "tray"];
 export const MAX_SCREENSHOTS = 6;
 export const GENERATED_FIELDS = ["nodeApis", "builtWith"];
 
@@ -20,7 +22,7 @@ export const NPM_FIELDS = [
 
 export const APP_FIELDS = [
   "manifest", "displayName", "description", "icon", "categories", "screenshots", "preview", "platforms", "host", "client", "inject",
-  "requires", "provides", "replaces", "slots", "commands", "network", "config", "experimental", "nodeApis", "builtWith",
+  "requires", "provides", "replaces", "slots", "commands", "network", "config", "experimental", "nodeApis", "builtWith", "activation",
 ];
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -112,6 +114,17 @@ function checkRequires(value, check) {
   }
 }
 
+function checkProvides(app, pluginName, path, check) {
+  if (!Array.isArray(app.provides)) return;
+  const replaces = Array.isArray(app.replaces) ? app.replaces : [];
+  const scope = serviceScope(pluginName);
+  app.provides.forEach((service, index) => {
+    if (typeof service !== "string" || !SERVICE_NAME.test(service) || replaces.includes(service) || ownsService(pluginName, service)) return;
+    const hint = scope ? `name it ${scope}.<name>/v1` : "only a plugin named @scope/name, with a scope of lowercase letters, digits and dashes, can provide services";
+    check.error(`${path}[${index}]`, "service-scope", `${path}[${index}]: ${service} is not under this plugin's scope; ${hint}, or list a built-in service in replaces to replace it`);
+  });
+}
+
 function checkCommands(value, path, check) {
   if (value === undefined) return;
   if (!Array.isArray(value)) return check.error(path, "type", `${path} must be a list`);
@@ -124,7 +137,8 @@ function checkCommands(value, path, check) {
     ids.add(command.id);
     check.localized(command.title, `${at}.title`, true);
     if (command.keybinding !== undefined && !isText(command.keybinding)) check.error(`${at}.keybinding`, "type", `${at}.keybinding must be text`);
-    check.unknown(command, ["id", "title", "keybinding"], `${at}.`);
+    check.strings(command.menus, `${at}.menus`, (item) => COMMAND_MENUS.includes(item), `one of ${COMMAND_MENUS.join(", ")}`);
+    check.unknown(command, ["id", "title", "keybinding", "menus"], `${at}.`);
   });
 }
 
@@ -167,9 +181,11 @@ function checkApp(app, check, options) {
     }
   }
   checkRequires(app.requires, check);
+  if (!options.builtin) checkProvides(app, options.name, `${p}provides`, check);
   for (const key of ["provides", "replaces", "slots", "experimental"]) strings(app[key], `${p}${key}`);
   strings(app.network, `${p}network`, (item) => typeof item === "string" && HOSTNAME.test(item), "a lowercase host name such as api.example.com");
   checkCommands(app.commands, `${p}commands`, check);
+  checkActivation(app, `${p}activation`, check);
   file(app.config, `${p}config`, false, [".json"]);
   if (Array.isArray(app.experimental) && app.experimental.length > 0 && !options.allowExperimental) {
     error(`${p}experimental`, "experimental", "plugins that use experimental interfaces only load in development mode or as built-in plugins");
@@ -191,6 +207,8 @@ export function validateManifest(pkg, options = {}) {
     appVersion: options.appVersion,
     allowExperimental: options.allowExperimental ?? true,
     categories: options.categories ?? DEFAULT_CATEGORIES,
+    name: isObject(pkg) ? pkg.name : undefined,
+    builtin: options.builtin === true,
   };
   const check = createChecker();
   if (!isObject(pkg)) {

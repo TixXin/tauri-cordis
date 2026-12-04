@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { VERSION, check, dev, run } from "../src/index.mjs";
+import { CTX_MEMBERS } from "tauri-cordis/protocol";
+import { VERSION, build, check, dev, run } from "../src/index.mjs";
 import { REVIEW_FIXTURES, capture, copyFixture, editJson, tempDir, writeFiles } from "./helpers.mjs";
 
 test("help, version and bad arguments", async () => {
@@ -13,8 +14,8 @@ test("help, version and bad arguments", async () => {
   assert.equal(await run(["version"], version.io), 0);
   assert.equal(version.stdout(), `${VERSION}\n`);
   const unknown = capture(tempDir());
-  assert.equal(await run(["publish"], unknown.io), 2);
-  assert.match(unknown.stderr(), /unknown command "publish"/);
+  assert.equal(await run(["deploy"], unknown.io), 2);
+  assert.match(unknown.stderr(), /unknown command "deploy"/);
   const flag = capture(tempDir());
   assert.equal(await run(["build", "--nope"], flag.io), 2);
   const config = copyFixture();
@@ -89,6 +90,56 @@ test("check --market still refuses experimental interfaces, from the manifest an
   assert.ok(errors.some((issue) => issue.code === "review:manifest" && issue.message.includes("cordis.experimental")), JSON.stringify(errors));
 });
 
+test("window code that imports tauri-cordis-plugin/ui keeps it shared, and check asks for ui/v1 in cordis.experimental", async () => {
+  const usesUi = (list) =>
+    copyFixture("hello", (root) => {
+      writeFiles(root, {
+        "src/island.tsx": `import { Button } from "tauri-cordis-plugin/ui";\nexport default function apply(ctx: any) {\n  ctx.slots.add("island.dev/v1", { id: "hello", component: () => <Button variant="primary">Hi</Button> });\n}\n`,
+      });
+      if (list) editJson(join(root, "package.json"), (pkg) => (pkg.cordis.experimental = list));
+    });
+  const built = await build(usesUi(null));
+  assert.deepEqual(built.sharedModules, ["tauri-cordis-plugin/ui", "react/jsx-runtime"].sort());
+  assert.match(readFileSync(join(built.outDir, "dist", "island.js"), "utf8"), /from "\/__shared\/ui\.js";/);
+  const missing = await check(usesUi(null));
+  assert.equal(missing.ok, false);
+  const flagged = missing.errors.filter((issue) => issue.code === "experimental");
+  assert.deepEqual(flagged.map((issue) => issue.path), ["cordis.experimental"]);
+  assert.match(flagged[0].message, /"tauri-cordis-plugin\/ui".*"ui\/v1"/);
+  const listed = await check(usesUi(["ui/v1"]));
+  assert.deepEqual(listed.errors, []);
+  const market = await check(usesUi(null), { allowExperimental: false });
+  assert.ok(market.errors.some((issue) => issue.code === "experimental" && issue.path === "cordis.experimental" && issue.message.includes("tauri-cordis-plugin/ui")), JSON.stringify(market.errors));
+});
+
+test("check warns when a plugin injects accounts/v1 but lists no host in cordis.network", async () => {
+  const usesAccounts = (network) =>
+    copyFixture("hello", (root) =>
+      editJson(join(root, "package.json"), (pkg) => {
+        pkg.cordis.inject = { required: ["clients"], optional: ["accounts/v1"] };
+        if (network) pkg.cordis.network = network;
+      }),
+    );
+  const bare = await check(usesAccounts(null));
+  assert.deepEqual(bare.errors, []);
+  assert.deepEqual(bare.warnings.filter((issue) => issue.code === "accounts-network").map((issue) => issue.path), ["cordis.network"]);
+  const listed = await check(usesAccounts(["api.example.com"]));
+  assert.deepEqual(listed.warnings.filter((issue) => issue.code === "accounts-network"), []);
+  const other = await check(copyFixture());
+  assert.deepEqual(other.warnings.filter((issue) => issue.code === "accounts-network"), []);
+});
+
+test("check asks to drop names from cordis.experimental that are no longer experimental, and leaves the rest", async () => {
+  const dir = copyFixture("hello", (root) =>
+    editJson(join(root, "package.json"), (pkg) => (pkg.cordis.experimental = ["accounts/v1", "system-context/v1", "island.page/v1", "ui/v1", "someone.next/v1"])),
+  );
+  const result = await check(dir);
+  assert.deepEqual(result.errors, []);
+  const stale = result.warnings.filter((issue) => issue.code === "not-experimental");
+  assert.deepEqual(stale.map((issue) => issue.path), ["cordis.experimental[0]", "cordis.experimental[2]"]);
+  assert.match(stale[0].message, /"accounts\/v1" is not experimental/);
+});
+
 test("check rejects unknown slot names, allows experimental slots in dev mode, and refuses them under --market", async () => {
   const typoDir = copyFixture("hello", (root) => {
     editJson(join(root, "package.json"), (pkg) => {
@@ -127,10 +178,10 @@ test("check rejects unknown slot names, allows experimental slots in dev mode, a
 test("check validates service names in provides, replaces and inject while allowing custom versioned services and seams", async () => {
   const validCustom = copyFixture("hello", (root) => {
     editJson(join(root, "package.json"), (pkg) => {
-      pkg.cordis.provides = ["weather/v1", "weather.forecast/v2"];
+      pkg.cordis.provides = ["someone.weather/v1", "someone.weather.forecast/v2"];
       pkg.cordis.replaces = ["lyrics/v1"];
       pkg.cordis.inject = {
-        required: ["clients", "commands", "config", "http", "island", "settings", "translator.engines", "weather/v1"],
+        required: [...CTX_MEMBERS.filter((name) => name !== "windows"), "translator.engines", "someone.weather/v1"],
         optional: ["reminders/v1", "clipboard.actions"],
       };
     });
@@ -157,6 +208,19 @@ test("check validates service names in provides, replaces and inject while allow
     "cordis.inject.required[1]",
     "cordis.inject.optional[0]",
   ]);
+
+  const otherScope = copyFixture("hello", (root) => {
+    editJson(join(root, "package.json"), (pkg) => {
+      pkg.cordis.provides = ["weather/v1", "lyrics/v1", "someone.weather/v1"];
+      pkg.cordis.replaces = ["lyrics/v1"];
+    });
+  });
+  const scopeResult = await check(otherScope);
+  assert.equal(scopeResult.ok, false);
+  const scopeErrors = scopeResult.errors.filter((issue) => issue.code === "service-scope");
+  assert.deepEqual(scopeErrors.map((issue) => issue.path), ["cordis.provides[0]"]);
+  assert.match(scopeErrors[0].message, /someone\.<name>\/v1/);
+  assert.deepEqual(scopeResult.errors.filter((issue) => issue.code === "service-name"), []);
 });
 
 test("review prints Markdown or JSON and exits 1 only on red", async () => {
@@ -230,4 +294,24 @@ test("check requires experimental windows/v1 for plugin-window.view/v1 slot and 
   assert.equal(marketJson.ok, false);
   assert.ok(marketJson.errors.some((issue) => issue.path === "cordis.slots[0]" && issue.code === "experimental"));
   assert.ok(marketJson.errors.some((issue) => issue.path === "cordis.inject.required[0]" && issue.code === "experimental"));
+});
+
+test("check requires an experimental service such as system-context/v1 to be listed in cordis.experimental, and refuses it under --market", async () => {
+  const declare = (experimental) => copyFixture("hello", (root) => {
+    editJson(join(root, "package.json"), (pkg) => {
+      pkg.cordis.inject = { optional: ["system-context/v1"] };
+      if (experimental) pkg.cordis.experimental = experimental;
+    });
+  });
+  const missing = await check(declare(null));
+  assert.equal(missing.ok, false);
+  assert.ok(missing.errors.some((issue) => issue.path === "cordis.inject.optional[0]" && issue.code === "experimental"));
+
+  const listed = declare(["system-context/v1"]);
+  const devRes = await check(listed);
+  assert.equal(devRes.ok, true, JSON.stringify(devRes.errors));
+
+  const marketOut = capture(listed);
+  assert.equal(await run(["check", "--market", "--json"], marketOut.io), 1);
+  assert.ok(JSON.parse(marketOut.stdout()).errors.some((issue) => issue.path === "cordis.inject.optional[0]" && issue.code === "experimental"));
 });

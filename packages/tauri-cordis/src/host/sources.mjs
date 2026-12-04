@@ -1,7 +1,6 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
-import { validateManifest } from "@tauri-cordis/manifest";
+import { activationOf, validateManifest } from "@tauri-cordis/manifest";
 import { dataDirOf } from "./data.mjs";
 import { versionedUrl } from "./versioned.mjs";
 
@@ -36,6 +35,7 @@ function entryFile(root, path, field) {
 function declaredOf(app) {
   return {
     provides: [...(app.provides ?? []), ...(app.replaces ?? [])],
+    replaces: [...(app.replaces ?? [])],
     client: Object.keys(app.client ?? {}),
     slots: [...(app.slots ?? [])],
     commands: (app.commands ?? []).map((command) => command.id),
@@ -92,6 +92,8 @@ export function readManifest(root, options) {
     network: app.network ?? [],
     experimental: app.experimental ?? [],
     configSchema,
+    activation: activationOf(app),
+    requires: app.requires && typeof app.requires === "object" ? { ...app.requires } : {},
     declared: declaredOf(app),
   };
 }
@@ -136,7 +138,6 @@ export function sourceOf(options, { dir, appVersion }) {
 
 function hostUrl(meta) {
   if (!meta.host) return CLIENT_ONLY;
-  if (!INSTALLED_SOURCES.includes(meta.source)) return pathToFileURL(meta.host).href;
   return versionedUrl(meta.root, meta.host, meta.version);
 }
 

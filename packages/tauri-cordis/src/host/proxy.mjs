@@ -2,6 +2,7 @@ import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 import tls from "node:tls";
+import { noteHost, outsidePlugins } from "./access.mjs";
 import { abortError, authHeader, openHttpConnectTunnel, openSocks5Tunnel } from "./proxy-tunnel.mjs";
 
 const MAX_REDIRECTS = 10;
@@ -197,6 +198,7 @@ export function createProxyFetch(baseFetch = globalThis.fetch) {
     const redirectMode = init?.redirect ?? (input instanceof Request ? input.redirect : "follow");
     const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
     let headers = collectHeaders(init?.headers, input instanceof Request ? input.headers : undefined);
+    if (!headers["user-agent"]) headers["user-agent"] = "Cordis";
     let bodyBuf = init?.body !== undefined
       ? await normalizeBody(init.body)
       : input instanceof Request && method !== "GET" && method !== "HEAD"
@@ -208,10 +210,15 @@ export function createProxyFetch(baseFetch = globalThis.fetch) {
 
     let currentUrl = url;
     for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects += 1) {
-      const response = await sendOnce(proxy, currentUrl, method, headers, bodyBuf, signal);
+      noteHost(currentUrl.hostname);
+      const response = await outsidePlugins(() => sendOnce(proxy, currentUrl, method, headers, bodyBuf, signal));
       const location = response.headers.get("location");
       const isRedirect = [301, 302, 303, 307, 308].includes(response.status) && Boolean(location);
-      if (!isRedirect || redirectMode === "manual") return response;
+      if (!isRedirect || redirectMode === "manual") {
+        Object.defineProperty(response, "url", { value: currentUrl.toString() });
+        if (redirects > 0) Object.defineProperty(response, "redirected", { value: true });
+        return response;
+      }
       if (redirectMode === "error") throw new TypeError("redirect mode is set to error");
       if (redirects === MAX_REDIRECTS) throw new TypeError("maximum redirect count reached");
       const nextUrl = new URL(location, currentUrl);

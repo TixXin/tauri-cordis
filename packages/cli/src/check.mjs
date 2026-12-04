@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { SERVICE_NAME, SLOTS } from "tauri-cordis/protocol";
+import { EXPERIMENTAL_MODULES, EXPERIMENTAL_SERVICES, INJECTABLE, SERVICE_NAME, SLOTS } from "tauri-cordis/protocol";
 import { review } from "@tauri-cordis/review";
 import { build, readManifest } from "./build.mjs";
 import { BuildError } from "./errors.mjs";
@@ -7,23 +7,11 @@ import { lintListing } from "./lint.mjs";
 import { createScratch, snapshotDirectory } from "./sources.mjs";
 
 const KNOWN_SLOTS = Object.freeze(Object.keys(SLOTS));
-const KNOWN_INJECT = Object.freeze([
-  "clients",
-  "commands",
-  "config",
-  "http",
-  "island",
-  "settings",
-  "windows",
-  "translator.engines",
-  "lyrics.sources",
-  "calendar.sources",
-  "agents.sources",
-  "clipboard.actions",
-  "screenshot.actions",
-  "messages.sources",
-]);
-const KNOWN_INJECT_SET = new Set(KNOWN_INJECT);
+const KNOWN_INJECT_SET = new Set(INJECTABLE);
+const GRADUATED_SERVICES = Object.freeze(["accounts/v1"]);
+const STILL_EXPERIMENTAL = new Set([...EXPERIMENTAL_SERVICES, ...Object.values(EXPERIMENTAL_MODULES), "windows/v1"]);
+const STABLE_NAMES = new Set([...GRADUATED_SERVICES, ...Object.keys(SLOTS).filter((slot) => SLOTS[slot].experimental !== true)].filter((name) => !STILL_EXPERIMENTAL.has(name)));
+const DECLARED_DEPENDENCY = /^(?:dependencies|optionalDependencies|peerDependencies|devDependencies): /;
 
 function isExperimental(finding) {
   return finding.check === "manifest" && finding.file === "package.json" && finding.message.includes("cordis.experimental");
@@ -101,17 +89,62 @@ function checkInterfaces(pkg, appKey, allowExperimental) {
           });
           return;
         }
+        if (EXPERIMENTAL_SERVICES.includes(name)) {
+          if (allowExperimental && experimental.has(name)) return;
+          issues.push({
+            path: `${appKey}.inject.${kind}[${index}]`,
+            code: "experimental",
+            message: `"${name}" is an experimental service and requires ${appKey}.experimental to include "${name}"`,
+          });
+          return;
+        }
         if (SERVICE_NAME.test(name) || KNOWN_INJECT_SET.has(name)) return;
         if (allowExperimental && experimental.has(name)) return;
         issues.push({
           path: `${appKey}.inject.${kind}[${index}]`,
           code: "service-name",
-          message: `"${name}" is not a valid service name (expected <name>/v<version> such as "timers/v1", or one of ${KNOWN_INJECT.join(", ")})`,
+          message: `"${name}" is not a valid service name (expected <name>/v<version> such as "timers/v1", or one of ${INJECTABLE.join(", ")})`,
         });
       });
     }
   }
   return issues;
+}
+
+function checkModules(modules, pkg, appKey, allowExperimental) {
+  const app = pkg?.[appKey];
+  const experimental = new Set(Array.isArray(app?.experimental) ? app.experimental : []);
+  return modules
+    .filter((specifier) => Object.hasOwn(EXPERIMENTAL_MODULES, specifier))
+    .filter((specifier) => !(allowExperimental && experimental.has(EXPERIMENTAL_MODULES[specifier])))
+    .map((specifier) => ({
+      path: `${appKey}.experimental`,
+      code: "experimental",
+      message: `window code imports "${specifier}", which is experimental and requires ${appKey}.experimental to include "${EXPERIMENTAL_MODULES[specifier]}"`,
+    }));
+}
+
+function checkStableExperimental(pkg, appKey) {
+  const list = pkg?.[appKey]?.experimental;
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((name, index) =>
+    STABLE_NAMES.has(name)
+      ? [{ path: `${appKey}.experimental[${index}]`, code: "not-experimental", message: `"${name}" is not experimental: remove it from ${appKey}.experimental, since the market refuses a version that lists anything there` }]
+      : [],
+  );
+}
+
+function checkAccounts(pkg, appKey) {
+  const app = pkg?.[appKey];
+  const inject = app?.inject && typeof app.inject === "object" ? [app.inject.required, app.inject.optional].flatMap((list) => (Array.isArray(list) ? list : [])) : [];
+  if (!inject.includes("accounts/v1") || (Array.isArray(app.network) && app.network.length > 0)) return [];
+  return [
+    {
+      path: `${appKey}.network`,
+      code: "accounts-network",
+      message: `accounts/v1 only signs in and sends requests to hosts in ${appKey}.network: list the provider's sign-in and token hosts and the API hosts there`,
+    },
+  ];
 }
 
 export async function check(dir, options = {}) {
@@ -124,17 +157,20 @@ export async function check(dir, options = {}) {
   try {
     let built = null;
     let manifest = null;
+    let sharedModules = [];
     try {
       const result = await build(root, { ...options, outDir: scratch.dir("package") });
       warnings.push(...result.warnings);
       built = result.outDir;
       manifest = result.manifest;
+      sharedModules = result.sharedModules;
     } catch (error) {
       if (!(error instanceof BuildError)) throw error;
       errors.push({ code: "build", message: error.message }, ...error.issues);
     }
     const source = manifest ?? safeReadManifest(root);
-    errors.push(...checkInterfaces(source, appKey, allowExperimental));
+    errors.push(...checkInterfaces(source, appKey, allowExperimental), ...checkModules(sharedModules, source, appKey, allowExperimental));
+    warnings.push(...checkAccounts(source, appKey), ...checkStableExperimental(source, appKey));
     const listing = options.listing ?? "off";
     if (listing !== "off") (listing === "error" ? errors : warnings).push(...lintListing(root, source, { appKey }));
     const report = review({ newDir: snapshotDirectory(root, scratch.dir("source")), newBuilt: built });
@@ -145,7 +181,8 @@ export async function check(dir, options = {}) {
       if (finding.check === "release" || finding.check === "nodeApis") return false;
       if (finding.check === "manifest") return finding.tier === "red" && !(allowExperimental && isExperimental(finding));
       if (finding.check === "network") return undeclared.has(finding.detail) && !domains.has(finding.detail);
-      return !(finding.check === "dependencies" && listed.has(finding.detail));
+      if (finding.check !== "dependencies") return true;
+      return !listed.has(finding.detail) && !(finding.file === "package.json" && DECLARED_DEPENDENCY.test(finding.detail ?? ""));
     });
     for (const finding of findings) {
       if (finding.tier === "red") errors.push(fromFinding(finding));

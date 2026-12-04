@@ -1,6 +1,6 @@
 {
   "name": "create-tauri-cordis-plugin",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Scaffolds a TypeScript + React plugin project for tauri-cordis applications",
   "type": "module",
   "license": "MIT",

@@ -18,7 +18,7 @@ Because npm and crates.io require a package to exist (or an auth token) before O
 1. Create the `tauri-cordis` organization on [npmjs.com](https://www.npmjs.com), then run locally after `npm login` and `cargo login`:
    ```bash
    mkdir -p .tmp/tarballs
-   for dir in packages/manifest packages/market packages/review packages/tauri-cordis packages/cli packages/create-plugin; do
+   for dir in packages/manifest packages/market packages/tauri-cordis packages/review packages/cli packages/create-plugin; do
      tarball=$(pnpm --dir "$dir" pack --pack-destination "$(pwd)/.tmp/tarballs" | tail -n 1)
      npm publish "$tarball" --access public
    done
